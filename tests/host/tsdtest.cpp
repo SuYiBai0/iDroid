@@ -17,11 +17,11 @@ using namespace idroid;
 
 #define CHECK(cond) do { if (!(cond)) { fprintf(stderr, "FAIL %s\n", #cond); std::abort(); } } while (0)
 
-// Reserve the branch span ourselves. Only its last page may be used for a
-// stub, beyond the 120 MiB reach used for fast SVC.
+// Reserve the branch span ourselves. Offer a single guest page beyond the
+// fast-SVC reach, on a host page boundary even on 64 KiB Linux.
 constexpr uint64_t base = vm::kSharedRegionBase;
 constexpr uint64_t span = 1ull << 27;
-constexpr uint64_t stub = base + span - vm::kPage;
+const uint64_t stub = base + span - std::max<uint64_t>(vm::kPage, getpagesize());
 static bool room, used;
 
 namespace idroid {
@@ -157,7 +157,7 @@ static void check_cache() {
   CHECK(!used && !g_nro_ranges && code[0] == 0xaa1203e8u);
   deny_exec = false;
   patch_tsd_reads({pc, pc + 8});
-  CHECK(used && g_nro_ranges == 1 && g_ro_ranges[0].lo == stub && g_ro_ranges[0].hi == base + span);
+  CHECK(used && g_nro_ranges == 1 && g_ro_ranges[0].lo == stub && g_ro_ranges[0].hi == stub + vm::kPage);
   CHECK(code[2] == 0xaa1203e8u);
   ThreadHost threads[2]{};
   const uint64_t values[] = {0, 0x40, 0x90, 0x494, pc};
