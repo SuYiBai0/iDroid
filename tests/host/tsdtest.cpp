@@ -116,6 +116,9 @@ static void check_cache() {
   auto* code = reinterpret_cast<uint32_t*>(pc);
   code[0] = code[2] = 0xaa1203e8u;  // mov x8, x18
   code[1] = 0xd65f03c0u;           // ret
+  code[3] = code[5] = code[1];
+  code[4] = 0xaa1203f2u;           // mov x18, x18
+  code[6] = 0xaa1203e8u;
   auto selected = [&] {
     std::vector<vm::Range> text;
     patch_shared_cache_fast_svc(text);
@@ -152,22 +155,92 @@ static void check_cache() {
   CHECK(!encode_b(pc, pc + span, &branch));
   CHECK(!encode_b(pc, pc - span - 4, &branch));
   CHECK(::mprotect(cache, vm::kPage, PROT_READ | PROT_EXEC) == 0);
-  patch_tsd_reads({pc, pc + 8});
+  const char* tmp = getenv("TMPDIR");
+  if (!tmp || !*tmp) tmp = access("/data/local/tmp", W_OK) == 0 ? "/data/local/tmp" : "/tmp";
+  char path[1024];
+  snprintf(path, sizeof path, "%s/tsd.XXXXXX", tmp);
+  CHECK(mkdtemp(path));
+  int dir = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  CHECK(dir >= 0);
+  const std::vector<vm::Range> legacy{{pc, pc + 8}};
+  patch_tsd_reads(dir, legacy);
   CHECK(!used && !g_nro_ranges && code[0] == 0xaa1203e8u);
   room = deny_exec = true;
-  patch_tsd_reads({pc, pc + 8});
+  patch_tsd_reads(dir, legacy);
   CHECK(!used && !g_nro_ranges && code[0] == 0xaa1203e8u);
   deny_exec = false;
-  patch_tsd_reads({pc, pc + 8});
+
+  // A malformed tail must discard the whole index, including valid entries.
+  constexpr char file[] = "idroid-tsd-180000000";
+  memcpy(g_exec_uuids[0], "0123456789abcdef", 16);
+  uint8_t index[64]{};
+  memcpy(index, "TSD1", 4);
+  memcpy(index + 8, g_exec_uuids[0], 16);
+  put64(index + 24, base);
+  auto save = [&](uint32_t count, size_t size) {
+    put32(index + 4, count);
+    int fd = openat(dir, file, O_CREAT | O_TRUNC | O_WRONLY, 0600);
+    CHECK(fd >= 0 && write(fd, index, size) == static_cast<ssize_t>(size));
+    CHECK(close(fd) == 0);
+  };
+  auto rejected = [&](uint32_t count = 2, size_t size = 48) {
+    save(count, size);
+    TSDSites sites;
+    CHECK(!read_tsd_index(dir, 0, sites) && sites.empty());
+  };
+  save(0, 32);
+  patch_tsd_reads(dir, legacy);  // a valid empty index suppresses the heuristic
+  CHECK(!used && code[0] == 0xaa1203e8u);
+  put64(index + 32, (pc << 5) | 8);
+  put64(index + 40, ((pc + 16) << 5) | 18);
+  rejected(2, 47);
+  rejected(2, 49);
+  rejected(UINT32_MAX);
+  put64(index + 40, ((pc + 16) << 5) | 31);
+  rejected();
+  put64(index + 40, ((pc + 16) << 5) | 18);
+  for (int offset : {3, 8, 24}) {
+    index[offset] ^= 1;
+    rejected();
+    index[offset] ^= 1;
+  }
+  for (uint64_t at : {pc, pc - 4, pc + 2, base + vm::kPage}) {
+    put64(index + 40, (at << 5) | 8);
+    rejected();
+  }
+  patch_tsd_reads(dir, legacy);  // unusable index falls back to the old cache path
   CHECK(used && g_nro_ranges == 1 && g_ro_ranges[0].lo == stub && g_ro_ranges[0].hi == stub + vm::kPage);
   CHECK(code[2] == 0xaa1203e8u);
   ThreadHost threads[2]{};
+  threads[0].tsd = reinterpret_cast<uint64_t>(&threads[0].tsd);
+  CHECK(read_tsd(code, &threads[0], 0x1a7c).value == threads[0].tsd);
+
+  // Repeat for an image outside the legacy set. Only its indexed moves
+  // should branch, even when the same instruction appears right beside one.
+  CHECK(::mprotect(cache, vm::kPage, PROT_READ | PROT_WRITE) == 0);
+  code[0] = code[2];
+  strcpy(name, "/usr/lib/libother.dylib");
+  CHECK(!selected());
+  CHECK(::mprotect(cache, vm::kPage, PROT_READ | PROT_EXEC) == 0);
+  used = false;
+  g_nro_ranges = 0;
+  put64(index + 40, ((pc + 8) << 5) | 9);  // destination changed
+  put64(index + 48, ((pc + 16) << 5) | 18);
+  put64(index + 56, ((pc + 24) << 5) | 8);
+  g_corecrypto = {pc + 24, pc + 28};
+  save(4, sizeof index);
+  patch_tsd_reads(dir, {});
+  CHECK(used && g_nro_ranges == 1 && g_ro_ranges[0].lo == stub);
+  CHECK(code[2] == 0xaa1203e8u && code[6] == 0xaa1203e8u);
+  CHECK(unlinkat(dir, file, 0) == 0 && close(dir) == 0 && rmdir(path) == 0);
   const uint64_t values[] = {0, 0x40, 0x90, 0x494, 0x1a7c, pc};
   for (auto& th : threads) {
     th.tsd = reinterpret_cast<uint64_t>(&th.tsd);
     for (uint64_t scratch : values) {
       Result r = read_tsd(code, &th, scratch);
       CHECK(r.value == th.tsd && r.x18 == scratch);
+      CHECK(read_tsd(code + 2, &th, scratch).value == scratch);
+      CHECK(read_tsd(code + 4, &th, scratch).x18 == th.tsd);
     }
   }
   munmap(cache, span);
