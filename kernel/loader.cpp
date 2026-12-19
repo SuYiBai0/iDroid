@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/random.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -20,6 +21,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -68,7 +70,12 @@ char g_cache_dir[256];
 constexpr int kMaxExecMaps = 192;
 constexpr int kMaxPacgaRegions = 64;
 vm::Range g_exec_maps[kMaxExecMaps];
-uint8_t g_exec_uuids[kMaxExecMaps][16];
+struct ExecSource {
+  uint8_t uuid[16];
+  uint64_t file_off;
+  std::string host_path;
+};
+ExecSource g_exec_sources[kMaxExecMaps];
 int g_nexec_maps;
 pacga::Region g_pacga_regions[kMaxPacgaRegions];
 int g_npacga_regions;
@@ -160,7 +167,10 @@ void map_cache_file(const char* host_path, bool first) {
     vm::mark(cm.addr, cm.size, true);
     memobj::bump_maps_gen();
     if ((cm.init_prot & 4) && g_nexec_maps < kMaxExecMaps) {
-      memcpy(g_exec_uuids[g_nexec_maps], hdr + 0x58, 16);
+      auto& src = g_exec_sources[g_nexec_maps];
+      memcpy(src.uuid, hdr + 0x58, 16);
+      src.file_off = cm.file_off;
+      src.host_path = host_path;
       g_exec_maps[g_nexec_maps++] = {cm.addr, cm.addr + cm.size};
     }
     if (first && (!g_cache.base || cm.addr < g_cache.base)) g_cache.base = cm.addr;
@@ -557,7 +567,7 @@ bool read_tsd_index(int dir, int map, TSDSites& sites) {
   struct stat st;
   uint8_t hdr[32];
   if (fstat(fd, &st) || !S_ISREG(st.st_mode) || read(fd, hdr, sizeof hdr) != sizeof hdr ||
-      memcmp(hdr, "TSD1", 4) || memcmp(hdr + 8, g_exec_uuids[map], 16) || rd<uint64_t>(hdr + 24) != r.lo) {
+      memcmp(hdr, "TSD1", 4) || memcmp(hdr + 8, g_exec_sources[map].uuid, 16) || rd<uint64_t>(hdr + 24) != r.lo) {
     close(fd);
     return false;
   }
@@ -597,6 +607,10 @@ bool map_tsd_run(const TSDSites& patches, size_t begin, size_t end, vm::Range ma
   const size_t size = hi - lo;
   if (lo < mapping.lo || hi > mapping.hi || lo % getpagesize() || size % getpagesize() ||
       (lo < g_corecrypto.hi && hi > g_corecrypto.lo)) return false;
+  // A write past the guest's soft limit would deliver SIGXFSZ before
+  // we could fall back to the ordinary page writer.
+  struct rlimit limit;
+  if (getrlimit(RLIMIT_FSIZE, &limit) || size > limit.rlim_cur) return false;
   int fd = static_cast<int>(syscall(SYS_memfd_create, "ikernel-tsd", 1 /* MFD_CLOEXEC */));
   if (fd < 0) return false;
   auto* at = reinterpret_cast<char*>(lo);
@@ -615,12 +629,18 @@ bool map_tsd_run(const TSDSites& patches, size_t begin, size_t end, vm::Range ma
     }
   }
   void* rx = mmap(nullptr, size, PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, 0);
-  close(fd);
-  if (rx == MAP_FAILED) return false;
-  if (mremap(rx, size, size, MREMAP_MAYMOVE | MREMAP_FIXED, at) == MAP_FAILED) {
-    munmap(rx, size);
+  if (rx == MAP_FAILED) {
+    close(fd);
     return false;
   }
+  if (mremap(rx, size, size, MREMAP_MAYMOVE | MREMAP_FIXED, at) == MAP_FAILED) {
+    // A late MREMAP_FIXED failure may already have unmapped the destination.
+    // Restore the whole patched run from the still-open file before continuing.
+    munmap(rx, size);
+    if (mmap(at, size, PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_FIXED, fd, 0) == MAP_FAILED)
+      fatal("map TSD run at %#llx: %s", (unsigned long long)lo, strerror(errno));
+  }
+  close(fd);
   __builtin___clear_cache(at, at + size);
   memobj::bump_maps_gen(lo, hi);
   return true;
@@ -913,6 +933,19 @@ const char* known_path(uint64_t dev, uint64_t ino) {
     if (static_cast<uint32_t>(g_known[i].dev) == static_cast<uint32_t>(dev) && g_known[i].ino == ino)
       return g_known[i].path;
   return nullptr;
+}
+
+const char* cache_region_path(const char* name, uint64_t lo, uint64_t hi, uint64_t& off) {
+  if (strcmp(name, "/memfd:ikernel-tsd (deleted)") && strcmp(name, "/memfd:ikernel-tsd")) return name;
+  // Subcaches have the same layout in every guest process. A later
+  // mprotect may have split a run, so use the queried VMA's start.
+  for (int i = 0; i < g_nexec_maps; ++i) {
+    const auto r = g_exec_maps[i];
+    if (lo < r.lo || hi > r.hi || off > lo - r.lo) continue;
+    off = g_exec_sources[i].file_off + (lo - r.lo);
+    return g_exec_sources[i].host_path.c_str();
+  }
+  return name;
 }
 
 const char* shared_cache_dir() {

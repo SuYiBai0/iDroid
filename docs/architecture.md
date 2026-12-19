@@ -75,7 +75,11 @@ preparation step, compiled both as `libfwprep.so` for the Android app and as a h
    still does all of this on an extracted directory. Each executable mapping's
    `idroid-tsd-<address>` file identifies the original `TPIDRRO_EL0` reads by address
    and destination register. At load time ikernel redirects those reads to the current
-   thread's `ThreadHost::tsd`, leaving other moves from `x18` alone. An older cache has
+   thread's `ThreadHost::tsd`, leaving other moves from `x18` alone. It groups nearby
+   indexed patches into private, executable file mappings so fork can skip copying
+   page table entries for those pages. Region queries still report the original
+   subcache path and offset. When executable memfds are unavailable or the file size
+   limit is too low, the loader patches individual pages instead. An older cache has
    lost that distinction, so the loader only looks for those moves in the pure text
    of libSystem components and the Objective-C runtime. Incremental cache patches
    leave existing indexes intact.
