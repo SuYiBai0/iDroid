@@ -77,8 +77,9 @@ preparation step, compiled both as `libfwprep.so` for the Android app and as a h
    and destination register. At load time ikernel redirects those reads to the current
    thread's `ThreadHost::tsd`, leaving other moves from `x18` alone. It groups nearby
    indexed patches into private, executable file mappings so fork can skip copying
-   page table entries for those pages. Region queries still report the original
-   subcache path and offset. When executable memfds are unavailable or the file size
+   page table entries for those pages. The `proc_info` region-path queries still
+   report the original subcache path and offset. The Mach region queries report
+   host mapping offsets. When executable memfds are unavailable or the file size
    limit is too low, the loader patches individual pages instead. An older cache has
    lost that distinction, so the loader only looks for those moves in the pure text
    of libSystem components and the Objective-C runtime. Incremental cache patches
