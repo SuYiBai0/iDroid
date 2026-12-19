@@ -9,6 +9,7 @@
 #include <sys/mman.h>
 #include <sys/random.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 #if defined(__aarch64__)
 #include <arm_neon.h>
@@ -586,7 +587,69 @@ bool read_tsd_index(int dir, int map, TSDSites& sites) {
   return true;
 }
 
-void patch_tsd_sites(TSDSites& patches) {
+// A full index can touch thousands of pages. Making them all private dirty
+// pages makes every fork copy their page tables. Build a file-backed copy of
+// each run instead, including overlays already applied. The guest still gets
+// a private RX mapping, so later writes in a child stay local to that child.
+bool map_tsd_run(const TSDSites& patches, size_t begin, size_t end, vm::Range mapping) {
+  const uint64_t lo = vm::round_down(patches[begin].first);
+  const uint64_t hi = vm::round_up(patches[end - 1].first + 4);
+  const size_t size = hi - lo;
+  if (lo < mapping.lo || hi > mapping.hi || lo % getpagesize() || size % getpagesize() ||
+      (lo < g_corecrypto.hi && hi > g_corecrypto.lo)) return false;
+  int fd = static_cast<int>(syscall(SYS_memfd_create, "ikernel-tsd", 1 /* MFD_CLOEXEC */));
+  if (fd < 0) return false;
+  auto* at = reinterpret_cast<char*>(lo);
+  // A short write (e.g. out of space) or denied executable memfd must
+  // leave the original mapping intact for the ordinary patch path.
+  uint8_t buf[vm::kPage];
+  for (uint64_t page = lo; page < hi; page += vm::kPage) {
+    memcpy(buf, reinterpret_cast<const void*>(page), sizeof buf);
+    while (begin < end && patches[begin].first < page + vm::kPage) {
+      memcpy(buf + (patches[begin].first - page), &patches[begin].second, 4);
+      ++begin;
+    }
+    if (write(fd, buf, sizeof buf) != sizeof buf) {
+      close(fd);
+      return false;
+    }
+  }
+  void* rx = mmap(nullptr, size, PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, 0);
+  close(fd);
+  if (rx == MAP_FAILED) return false;
+  if (mremap(rx, size, size, MREMAP_MAYMOVE | MREMAP_FIXED, at) == MAP_FAILED) {
+    munmap(rx, size);
+    return false;
+  }
+  __builtin___clear_cache(at, at + size);
+  memobj::bump_maps_gen(lo, hi);
+  return true;
+}
+
+void patch_tsd_branches(TSDSites& patches, vm::Range mapping) {
+  if (!mapping.hi) return patch_pages_words(patches);
+  // Indexed sites are sorted and confined to one executable mapping. Bridge
+  // short gaps to limit the number of VMAs inherited at fork. Never copy
+  // through corecrypto or across a mapping boundary.
+  constexpr uint64_t kMaxGap = 384 << 10;
+  size_t pending = 0;
+  for (size_t i = 0; i < patches.size();) {
+    size_t j = i + 1;
+    for (; j < patches.size(); ++j) {
+      const uint64_t prev = vm::round_up(patches[j - 1].first + 4);
+      const uint64_t next = vm::round_down(patches[j].first);
+      if (next > prev + kMaxGap || (prev <= g_corecrypto.lo && next >= g_corecrypto.hi)) break;
+    }
+    if (!map_tsd_run(patches, i, j, mapping)) {
+      for (size_t k = i; k < j; ++k) patches[pending++] = patches[k];
+    }
+    i = j;
+  }
+  patches.resize(pending);
+  patch_pages_words(patches);
+}
+
+void patch_tsd_sites(TSDSites& patches, vm::Range mapping = {}) {
   if (patches.empty()) return;
 
   // The first gap after a subcache can be over 120 MiB away. Check both
@@ -617,8 +680,9 @@ void patch_tsd_sites(TSDSites& patches) {
   }
   vm::mark(addr, len, true);
   g_ro_ranges[g_nro_ranges++] = {addr, addr + len};
-  patch_pages_words(patches);
-  ILOG(kLoad, "patched %zu TSD reads in shared cache at %#llx", patches.size(), (unsigned long long)first);
+  const size_t count = patches.size();
+  patch_tsd_branches(patches, mapping);
+  ILOG(kLoad, "patched %zu TSD reads in shared cache at %#llx", count, (unsigned long long)first);
 }
 
 void patch_tsd_reads(int dir, const std::vector<vm::Range>& legacy) {
@@ -626,7 +690,7 @@ void patch_tsd_reads(int dir, const std::vector<vm::Range>& legacy) {
     TSDSites sites;
     if (read_tsd_index(dir, i, sites)) {
       // Share a stub allocation across the images of each executable mapping.
-      patch_tsd_sites(sites);
+      patch_tsd_sites(sites, g_exec_maps[i]);
       continue;
     }
     const vm::Range r = g_exec_maps[i];

@@ -2,6 +2,7 @@
 
 // Exercise the loader on a synthetic cache and run the resulting code on arm64.
 #include <sys/mman.h>
+#include <sys/wait.h>
 #include <cstdlib>
 
 namespace idroid::loader {
@@ -75,6 +76,45 @@ read_tsd:
     ldp x18, x30, [sp], #16
     ret
 )");
+
+// A run can span an untouched page. Preserve earlier overlays there and
+// verify that subsequent writes in a child stay private.
+static void check_tsd_run() {
+  using namespace idroid::loader;
+  constexpr size_t size = 4 * vm::kPage;
+  auto* data = static_cast<uint32_t*>(mmap(nullptr, 2 * size, PROT_READ | PROT_WRITE,
+                                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+  CHECK(data != MAP_FAILED);
+  const uint64_t lo = vm::round_up(reinterpret_cast<uint64_t>(data));
+  auto* p = reinterpret_cast<uint32_t*>(lo);
+  constexpr size_t last = size / 4 - 1;
+  p[0] = p[last] = 1;
+  p[last / 2] = 2;
+  CHECK(::mprotect(p, size, PROT_READ | PROT_EXEC) == 0);
+  const TSDSites sites{{lo, 3}, {lo + size - 4, 4}};
+  CHECK(!map_tsd_run(sites, 0, 2, {lo, lo + size - 1}));
+  g_corecrypto = {lo + vm::kPage, lo + 2 * vm::kPage};
+  CHECK(!map_tsd_run(sites, 0, 2, {lo, lo + size}));
+  g_corecrypto = {};
+  CHECK(p[0] == 1 && p[last] == 1);
+  if (map_tsd_run(sites, 0, 2, {lo, lo + size})) {
+    CHECK(p[0] == 3 && p[last / 2] == 2 && p[last] == 4);
+    pid_t pid = fork();
+    CHECK(pid >= 0);
+    if (!pid) {
+      if (::mprotect(p, size, PROT_READ | PROT_WRITE)) _exit(1);
+      p[0] = 5;
+      _exit(0);
+    }
+    int status;
+    CHECK(waitpid(pid, &status, 0) == pid && status == 0 && p[0] == 3);
+  } else {
+    // A host may deny executable memfds. The regular writer must still
+    // have a complete source mapping.
+    CHECK(p[0] == 1 && p[last / 2] == 2 && p[last] == 1);
+  }
+  munmap(data, 2 * size);
+}
 
 static void check_cache() {
   using namespace idroid::loader;
@@ -255,6 +295,7 @@ int main() {
     puts("FAIL TSD instruction matching");
     return 1;
   }
+  check_tsd_run();
   check_cache();
   puts("ok TSD reads follow ThreadHost and preserve x18");
   return 0;
