@@ -124,12 +124,14 @@ static void check_cache() {
     return true;
   };
   for (const char* path : {"/usr/lib/system/libcorecrypto.dylib", "/usr/lib/libother.dylib",
+                           "/usr/lib/libobjc.A.dylib.extra", "/app/libobjc.A.dylib",
                            "/usr/lib/system/plugins/libother.dylib", "/app/libsystem_malloc.dylib"}) {
     strcpy(name, path);
     CHECK(!selected());
   }
   for (const char* path : {"/usr/lib/system/libsystem_pthread.dylib", "/usr/lib/system/libsystem_platform.dylib",
-                           "/usr/lib/system/libdispatch.dylib", "/usr/lib/system/libsystem_malloc.dylib"}) {
+                           "/usr/lib/system/libdispatch.dylib", "/usr/lib/system/libsystem_malloc.dylib",
+                           "/usr/lib/libobjc.A.dylib"}) {
     strcpy(name, path);
     CHECK(selected());
   }
@@ -160,7 +162,7 @@ static void check_cache() {
   CHECK(used && g_nro_ranges == 1 && g_ro_ranges[0].lo == stub && g_ro_ranges[0].hi == stub + vm::kPage);
   CHECK(code[2] == 0xaa1203e8u);
   ThreadHost threads[2]{};
-  const uint64_t values[] = {0, 0x40, 0x90, 0x494, pc};
+  const uint64_t values[] = {0, 0x40, 0x90, 0x494, 0x1a7c, pc};
   for (auto& th : threads) {
     th.tsd = reinterpret_cast<uint64_t>(&th.tsd);
     for (uint64_t scratch : values) {

@@ -510,10 +510,12 @@ void patch_pages_words(std::vector<std::pair<uint64_t, uint32_t>>& patches) {
 // without disturbing the caller's x18, even when it holds a valid address.
 //
 // The prepared instruction is indistinguishable from an ordinary mov. Rely
-// on the platform register convention only in libSystem's component dylibs,
-// in pure __TEXT,__text. Keep corecrypto's self-checked code intact (as in
+// on the platform register convention only in libSystem and the Objective-C
+// runtime's pure __TEXT,__text. Keep corecrypto's self-checked code intact (as in
 // fwprep's codeKeep). Never infer a TSD read from a mov in application code.
 bool is_tsd_library(std::string_view name) {
+  // objc_autoreleasePoolPush reads the pool for the current thread here.
+  if (name == "/usr/lib/libobjc.A.dylib") return true;
   constexpr std::string_view dir = "/usr/lib/system/";
   if (!name.starts_with(dir) || name == kCoreCrypto) return false;
   name.remove_prefix(dir.size());
