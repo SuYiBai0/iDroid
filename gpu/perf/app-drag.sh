@@ -85,7 +85,7 @@ if [ "$1" = widgets ]; then
     right=$tmp
 fi
 dumpsys battery | awk '$1 == "temperature:" {print "battery", $2}'
-layer=$(dumpsys SurfaceFlinger --list | grep -oE 'iDroid panel#[0-9]+' | head -1)
+layer=$(dumpsys SurfaceFlinger --list | grep -oE 'iDroid panel( SurfaceView\[[a-zA-Z0-9_./]+\]\(BLAST\))?#[0-9]+' | head -1)
 if [ -n "$layer" ]; then
     dumpsys SurfaceFlinger --latency "$layer" | awk 'NF == 3 && $2 > max && $2 < 9e18 {max=$2} END {printf "before %.0f\n", max}'
 fi

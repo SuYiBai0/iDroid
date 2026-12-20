@@ -305,8 +305,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         keepMoving();
     };
 
-    PanelView(Context context) {
+    final String layerName;
+
+    PanelView(Context context, String layerName) {
         super(context);
+        this.layerName = layerName;
         Device device = Device.current(context);
         watch = device == Device.WATCH;
         mac = device == Device.MAC;

@@ -288,6 +288,24 @@ public final class MainActivity extends Activity {
         }
     }
 
+    /**
+     * Frame counters look for SurfaceView[the focused component](BLAST). With a GPU panel
+     * the view's own queue stops after the boot picture. Its last timestamps stay readable
+     * indefinitely. Give that canvas a distinct title before the view attaches, keeping the
+     * component last in the window name, and identify the layer that gets the live buffers.
+     */
+    private String panelLayerName(Device device) {
+        if (Build.VERSION.SDK_INT < 36 || !device.ios() || !DisplayLink.LOADED) return null;
+        java.io.File home = device.home(this);
+        boolean canvas = Gpu.cpuAllowed(this, home) || Gpu.DriverPolicy.current(this, home).appsOnly;
+        if (!BootStats.gpuPanel(Kernel.stats, canvas)) return null;
+        String component = getComponentName().flattenToString();
+        WindowManager.LayoutParams attrs = getWindow().getAttributes();
+        attrs.setTitle(getApplicationInfo().loadLabel(getPackageManager()) + " host " + component);
+        getWindow().setAttributes(attrs);
+        return "iDroid panel SurfaceView[" + component + "](BLAST)";
+    }
+
     private final Runnable reapplyImmersive = () -> {
         if (!hasWindowFocus() || isFinishing() || isInMultiWindowMode()) return;
         if (Build.VERSION.SDK_INT >= 30 && !shouldRehideSystemBarsApi30()) return;
@@ -354,7 +372,7 @@ public final class MainActivity extends Activity {
                     () -> panel != null && panel.orientationSettled(),
                     () -> { if (panel != null) panel.resyncOrientation(); });
         }
-        panel = new PanelView(this);
+        panel = new PanelView(this, panelLayerName(device));
         if (orientationLock != null) {
             panel.onOrientationResynced(orientationLock::onOrientationSettled);
             applyRequestedOrientation(orientationLock.initialRequestedOrientation());

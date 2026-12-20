@@ -8,7 +8,7 @@ final class BootStats {
     long launched = -1, connected = -1, ready = -1, first = -1, last = -1;
     long sampled = -1, fps = -1;
     int displayHz;
-    boolean failed, gpu, serviceGpu;
+    boolean failed, gpu, serviceGpu, cpuCompositor;
     Process child;
 
     // A long boot is a reason to offer help, never to decide the guest has hung.
@@ -189,6 +189,16 @@ final class BootStats {
     synchronized boolean ended() {
         return failed || (child != null && !child.isAlive());
     }
+
+    // The window can open either before launch or on a running system (including safe mode).
+    // Once launched, use the selected compositor even if the next boot's settings changed.
+    static boolean gpuPanel(BootStats boot, boolean canvasAllowed) {
+        if (boot != null) synchronized (boot) {
+            if (boot.launched >= 0 && !boot.ended()) return boot.gpu && !boot.cpuCompositor;
+        }
+        return !canvasAllowed;
+    }
+
     private long frames, since;
 
     BootStats(long now, long baseline) {

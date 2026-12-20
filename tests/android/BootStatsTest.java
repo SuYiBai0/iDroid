@@ -56,7 +56,24 @@ public class BootStatsTest {
             throw new AssertionError("panel spec for " + extra + ": expected " + expected + " got " + got);
     }
 
+    private static void panelLayer() {
+        BootStats boot = new BootStats(0, 0);
+        if (!BootStats.gpuPanel(null, false) || BootStats.gpuPanel(null, true)
+                || !BootStats.gpuPanel(boot, false) || BootStats.gpuPanel(boot, true))
+            throw new AssertionError("before launch, keep the canvas when it can be the display");
+        boot.launched = 1;
+        if (BootStats.gpuPanel(boot, false)) throw new AssertionError("safe boot");
+        boot.gpu = true;
+        boot.cpuCompositor = true;
+        if (BootStats.gpuPanel(boot, false)) throw new AssertionError("GPU for apps or services only");
+        boot.cpuCompositor = false;
+        if (!BootStats.gpuPanel(boot, true)) throw new AssertionError("running GPU panel");
+        boot.failed = true;
+        if (BootStats.gpuPanel(boot, true)) throw new AssertionError("ignore the previous boot");
+    }
+
     public static void main(String[] args) {
+        panelLayer();
         slowBoot();
         java.util.List<String> filtered = BootStats.withoutPhonePackageFlags(java.util.Arrays.asList(
                 "--sileo", "--guest-env", "VALUE=--tweaks", "--tweaks", "--gpu", "@host",

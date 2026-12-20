@@ -1275,7 +1275,7 @@ static void* listen_main(void* arg) {
 
 // The surface the layer lies on (null: none), from the panel's view.
 JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setSurface(JNIEnv* env, jclass cls, jobject surface,
-                                                                   jobject parent) {
+                                                                   jobject parent, jstring layer_name) {
   if (g_vm == NULL) (*env)->GetJavaVM(env, &g_vm);
   if (g_display_link == NULL) g_display_link = (jclass)(*env)->NewGlobalRef(env, cls);
   if (g_on_frame_size == NULL) {
@@ -1369,7 +1369,10 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setSurface(JNIEnv* env,
     g_layer_shown = 0;
     g_hidden = 0;
     if (new_parent) {
-      ASurfaceControl* control = ASurfaceControl_create(new_parent, "iDroid panel");
+      const char* name = layer_name ? (*env)->GetStringUTFChars(env, layer_name, NULL) : NULL;
+      if (layer_name && !name) (*env)->ExceptionClear(env);  // the name is optional
+      ASurfaceControl* control = ASurfaceControl_create(new_parent, name ? name : "iDroid panel");
+      if (name) (*env)->ReleaseStringUTFChars(env, layer_name, name);
       if (control) {
         g_layer = calloc(1, sizeof *g_layer);
         g_layer->control = control;
