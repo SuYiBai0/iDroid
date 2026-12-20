@@ -22,6 +22,7 @@ import java.nio.file.Path;
  */
 final class Kernel {
     private static final String TAG = "iDroid";
+    private static final String PANEL_COMPOSITOR = "panel-compositor";
     private static final long PANEL_GONE_MS = 5000;  // for a killed system's panel link to close
     static final String DEFAULT_SERIAL = "F2LXJ0NN0D27";
     /**
@@ -308,6 +309,17 @@ final class Kernel {
             if (video != null) cmd.addAll(beforeExtra, decoders);
         }
         boolean gpuCompositor = BootStats.requestsGpu(cmd, "backboardd");
+        // Publish before launch: a replacement app process can find the socket as
+        // soon as ikernel starts. A later boot overwrites this before its own launch.
+        if (namesPanel(device)) {
+            File choice = new File(home, PANEL_COMPOSITOR);
+            try {
+                writeLineAtomic(choice, gpuCompositor ? "gpu" : "cpu");
+            } catch (IOException e) {
+                choice.delete();
+                Log.w(TAG, "cannot keep panel compositor", e);
+            }
+        }
         try {
             LogShare.beforeBoot(home);
             process = new ProcessBuilder(cmd)
@@ -639,6 +651,16 @@ final class Kernel {
         }
         if (!panelAnswers(c)) return null;
         return savedMacPanelSpec(c);
+    }
+
+    static boolean namesPanel(Device device) {
+        return android.os.Build.VERSION.SDK_INT >= 36 && device.ios() && DisplayLink.LOADED;
+    }
+
+    /** Only for a successful reattach to an earlier app process's panel. */
+    static String savedPanelCompositor(Context c) {
+        java.util.List<String> saved = lines(new File(home(c), PANEL_COMPOSITOR));
+        return saved.size() == 1 ? saved.get(0) : null;
     }
 
     private static File macPanelFile(Context c) {

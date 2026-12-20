@@ -307,14 +307,14 @@ public final class MainActivity extends Activity {
     private String initialPanelLayer(Device device) {
         java.io.File home = device.home(this);
         boolean canvas = Gpu.cpuAllowed(this, home) || Gpu.DriverPolicy.current(this, home).appsOnly;
-        return BootStats.gpuPanel(Kernel.stats, !canvas) ? panelLayerName(true) : null;
+        return BootStats.gpuPanel(Kernel.stats, null, !canvas) ? panelLayerName(true) : null;
     }
 
     // The driver can fall back to GPU apps with a CPU compositor after the window opened.
-    private void checkPanelLayer(PanelLink source, BootStats boot) {
+    private void checkPanelLayer(PanelLink source, BootStats boot, String reattached) {
         if (link != source || boot != Kernel.stats || isFinishing() || isDestroyed()) return;
         boolean named = panel.layerName != null;
-        boolean gpu = BootStats.gpuPanel(boot, named);
+        boolean gpu = BootStats.gpuPanel(boot, reattached, named);
         if (gpu != named) panel.replaceLayerName(panelLayerName(gpu));
     }
 
@@ -384,7 +384,7 @@ public final class MainActivity extends Activity {
                     () -> panel != null && panel.orientationSettled(),
                     () -> { if (panel != null) panel.resyncOrientation(); });
         }
-        namePanelLayer = Build.VERSION.SDK_INT >= 36 && device.ios() && DisplayLink.LOADED;
+        namePanelLayer = Kernel.namesPanel(device);
         panel = new PanelView(this, namePanelLayer ? initialPanelLayer(device) : null);
         if (orientationLock != null) {
             panel.onOrientationResynced(orientationLock::onOrientationSettled);
@@ -1105,6 +1105,8 @@ public final class MainActivity extends Activity {
         new Thread(() -> {  // (it looks for a running system at its panel socket first)
             boolean first = Setup.firstBoot(app);  // before the boot: it makes what tells
             BootStats previous = Kernel.stats;
+            BootStats current;
+            String reattached;
             // The service follows the guest, not the Activity connection. Keep the
             // decision with boot so an old failure cannot stop a newer guest.
             synchronized (Kernel.class) {
@@ -1115,6 +1117,8 @@ public final class MainActivity extends Activity {
                     runOnUiThread(() -> showBootFailure(startLink, state, gpu));
                     return;
                 }
+                current = Kernel.stats;
+                reattached = namePanelLayer && current == null ? Kernel.savedPanelCompositor(app) : null;
                 BackgroundService.start(app);
             }
             // The Mac has no SendToAndroid poller. Refresh Android's cached roots after repair.
@@ -1127,8 +1131,7 @@ public final class MainActivity extends Activity {
                     mic.focus(resumed && hasWindowFocus() && !isInPictureInPictureMode());
                 });
             }
-            BootStats current = Kernel.stats;
-            if (namePanelLayer && current != null) runOnUiThread(() -> checkPanelLayer(startLink, current));
+            if (namePanelLayer) runOnUiThread(() -> checkPanelLayer(startLink, current, reattached));
             panel.observe(startLink, current, previous != current);
             if (orientationLock != null) orientationLock.onBootObserved(current, previous != current);
             startLink.start(PanelLink.socketPath(app));

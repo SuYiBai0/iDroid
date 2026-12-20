@@ -64,21 +64,25 @@ public class BootStatsTest {
 
     private static void panelLayer() {
         BootStats boot = new BootStats(0, 0);
-        boolean named = BootStats.gpuPanel(null, true);
-        if (!named || BootStats.gpuPanel(boot, false)) throw new AssertionError("before launch");
+        boolean named = BootStats.gpuPanel(null, null, true);
+        if (!named || BootStats.gpuPanel(boot, null, false)) throw new AssertionError("before launch");
+        if (BootStats.gpuPanel(null, "cpu", true) || !BootStats.gpuPanel(null, "gpu", false)
+                || !BootStats.gpuPanel(null, "unknown", true) || BootStats.gpuPanel(null, null, false)
+                || BootStats.gpuPanel(boot, "gpu", false))
+            throw new AssertionError("reattached guest without local boot stats");
         boot.launched = 1;
-        if (BootStats.gpuPanel(boot, named)) throw new AssertionError("safe boot");
+        if (BootStats.gpuPanel(boot, null, named)) throw new AssertionError("safe boot");
         // Probe.APPS can win after the window was set up for a GPU compositor.
         java.util.List<String> apps = java.util.Arrays.asList("ikernel", "--gpu", "@host", "--gpu-not", "backboardd");
         boot.gpu = BootStats.requestsGpu(apps);
         boot.gpuCompositor = BootStats.requestsGpu(apps, "backboardd");
-        named = BootStats.gpuPanel(boot, named);
-        if (!boot.gpu || named || BootStats.gpuPanel(boot, named))
+        named = BootStats.gpuPanel(boot, null, named);
+        if (!boot.gpu || named || BootStats.gpuPanel(boot, null, named))
             throw new AssertionError("restore the canvas once on apps-only fallback");
         boot.gpuCompositor = compositor();
-        if (!BootStats.gpuPanel(boot, false)) throw new AssertionError("running GPU panel");
+        if (!BootStats.gpuPanel(boot, "cpu", false)) throw new AssertionError("running GPU panel");
         boot.failed = true;
-        if (BootStats.gpuPanel(boot, false)) throw new AssertionError("ignore the previous boot");
+        if (BootStats.gpuPanel(boot, null, false)) throw new AssertionError("ignore the previous boot");
 
         if (compositor("--home-cores", "--gpu-not", "backboardd")
                 || compositor("--gpu-only", "cameracaptured")

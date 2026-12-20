@@ -204,13 +204,16 @@ final class BootStats {
         return failed || (child != null && !child.isAlive());
     }
 
-    // The window can open either before launch or on a running system (including safe mode).
-    // Once launched, use the selected compositor even if the next boot's settings changed.
-    static boolean gpuPanel(BootStats boot, boolean beforeLaunch) {
-        if (boot != null) synchronized (boot) {
+    // A surviving guest has no local boot record. Only use its saved choice once the
+    // panel socket answered, never to predict a new boot.
+    static boolean gpuPanel(BootStats boot, String reattached, boolean fallback) {
+        if (boot == null) {
+            if ("cpu".equals(reattached)) return false;
+            if ("gpu".equals(reattached)) return true;
+        } else synchronized (boot) {
             if (boot.launched >= 0 && !boot.ended()) return boot.gpuCompositor;
         }
-        return beforeLaunch;
+        return fallback;
     }
 
     private long frames, since;
