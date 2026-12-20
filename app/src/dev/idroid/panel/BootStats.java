@@ -8,7 +8,7 @@ final class BootStats {
     long launched = -1, connected = -1, ready = -1, first = -1, last = -1;
     long sampled = -1, fps = -1;
     int displayHz;
-    boolean failed, gpu, serviceGpu, cpuCompositor;
+    boolean failed, gpu, serviceGpu, gpuCompositor;
     Process child;
 
     // A long boot is a reason to offer help, never to decide the guest has hung.
@@ -57,7 +57,7 @@ final class BootStats {
         if ("--keyboard".equals(arg) || "--mouse".equals(arg) || "--gamepad".equals(arg)) return 7;
         return "--no-qos-nice".equals(arg) || "--sileo".equals(arg)
                 || "--tweaks".equals(arg) || decoderFlag(arg) || "--pacga-trap".equals(arg)
-                || "--adaptive-phase".equals(arg) || "--no-frame-pace".equals(arg) ? 1 : 2;
+                || "--home-cores".equals(arg) || "--adaptive-phase".equals(arg) || "--no-frame-pace".equals(arg) ? 1 : 2;
     }
 
     /** Keep developer arguments intact while excluding iPhone-only flags on other guests. */
@@ -151,17 +151,31 @@ final class BootStats {
     // ikernel takes options up to the guest executable (kernel/main.cpp), each taking the
     // width optionWidth gives.
     static boolean requestsGpu(java.util.List<String> command) {
-        boolean gpu = false;
+        return requestsGpu(command, null);
+    }
+
+    // Match gpu::kept_from in kernel/gpu.cpp. Each list takes up to kMaxKept names,
+    // with an explicit exclusion winning even if a later --gpu-only names the same program.
+    static boolean requestsGpu(java.util.List<String> command, String program) {
+        final int maxKept = 16;
+        boolean gpu = false, allowed = false;
+        int only = 0, excluded = 0;
         for (int i = 1; i < command.size(); ) {
             String option = command.get(i++);
             if (!option.startsWith("-")) break;
             int width = optionWidth(option);
             if (width == 1) continue;
             if (i + width - 1 > command.size()) break;
-            if (width == 2 && "--gpu".equals(option)) gpu = !command.get(i).isEmpty();
+            if ("--gpu".equals(option)) gpu = !command.get(i).isEmpty();
+            if (program != null) {
+                if ("--gpu-not".equals(option) && excluded++ < maxKept && program.equals(command.get(i)))
+                    return false;
+                if ("--gpu-only".equals(option) && only++ < maxKept && program.equals(command.get(i)))
+                    allowed = true;
+            }
             i += width - 1;
         }
-        return gpu;
+        return gpu && (only == 0 || allowed);
     }
 
     /** Last --dynamic-island mode in extra ikernel arguments, or null when not overridden. */
@@ -192,11 +206,11 @@ final class BootStats {
 
     // The window can open either before launch or on a running system (including safe mode).
     // Once launched, use the selected compositor even if the next boot's settings changed.
-    static boolean gpuPanel(BootStats boot, boolean canvasAllowed) {
+    static boolean gpuPanel(BootStats boot, boolean beforeLaunch) {
         if (boot != null) synchronized (boot) {
-            if (boot.launched >= 0 && !boot.ended()) return boot.gpu && !boot.cpuCompositor;
+            if (boot.launched >= 0 && !boot.ended()) return boot.gpuCompositor;
         }
-        return !canvasAllowed;
+        return beforeLaunch;
     }
 
     private long frames, since;

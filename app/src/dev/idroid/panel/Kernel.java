@@ -279,8 +279,7 @@ final class Kernel {
                 cmd.add(String.valueOf(limited));
             }
         }
-        boolean cpuCompositor = cpuDisplay || gpu.contains("backboardd");
-        if (device.ios() && cpuCompositor) {
+        if (device.ios() && (cpuDisplay || gpu.contains("backboardd"))) {
             // Drawn on the CPU, going Home from an app can abort backboardd ("found !=
             // slist->end ()", push_surface, ogl-context.cpp, under
             // CA::OGL::AsynchronousNode::retain_surface), and SpringBoard starts again. It
@@ -308,6 +307,7 @@ final class Kernel {
             video = VideoDecoderLink.forBoot(home, decoders, device == Device.MAC);
             if (video != null) cmd.addAll(beforeExtra, decoders);
         }
+        boolean gpuCompositor = BootStats.requestsGpu(cmd, "backboardd");
         try {
             LogShare.beforeBoot(home);
             process = new ProcessBuilder(cmd)
@@ -320,7 +320,7 @@ final class Kernel {
                 boot.child = process;
                 boot.gpu = requestsGpu;
                 boot.serviceGpu = gpu.contains("--gpu-only");
-                boot.cpuCompositor = cpuCompositor;
+                boot.gpuCompositor = gpuCompositor;
             }
             ExitReport.watch(c, process);
             activeMacPanelSpec = macPanelSpec;

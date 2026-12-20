@@ -194,6 +194,7 @@ public final class MainActivity extends Activity {
     private BootHelp bootHelp;
     private boolean watch;
     private boolean mac;
+    private boolean namePanelLayer;
     private android.widget.FrameLayout macRoot;
     private int lastDensityDpi;
     private MacControls macControls;
@@ -294,16 +295,27 @@ public final class MainActivity extends Activity {
      * indefinitely. Give that canvas a distinct title before the view attaches, keeping the
      * component last in the window name, and identify the layer that gets the live buffers.
      */
-    private String panelLayerName(Device device) {
-        if (Build.VERSION.SDK_INT < 36 || !device.ios() || !DisplayLink.LOADED) return null;
-        java.io.File home = device.home(this);
-        boolean canvas = Gpu.cpuAllowed(this, home) || Gpu.DriverPolicy.current(this, home).appsOnly;
-        if (!BootStats.gpuPanel(Kernel.stats, canvas)) return null;
+    private String panelLayerName(boolean gpu) {
         String component = getComponentName().flattenToString();
         WindowManager.LayoutParams attrs = getWindow().getAttributes();
-        attrs.setTitle(getApplicationInfo().loadLabel(getPackageManager()) + " host " + component);
+        attrs.setTitle(gpu ? getApplicationInfo().loadLabel(getPackageManager()) + " host " + component
+                           : component);
         getWindow().setAttributes(attrs);
-        return "iDroid panel SurfaceView[" + component + "](BLAST)";
+        return gpu ? "iDroid panel SurfaceView[" + component + "](BLAST)" : null;
+    }
+
+    private String initialPanelLayer(Device device) {
+        java.io.File home = device.home(this);
+        boolean canvas = Gpu.cpuAllowed(this, home) || Gpu.DriverPolicy.current(this, home).appsOnly;
+        return BootStats.gpuPanel(Kernel.stats, !canvas) ? panelLayerName(true) : null;
+    }
+
+    // The driver can fall back to GPU apps with a CPU compositor after the window opened.
+    private void checkPanelLayer(PanelLink source, BootStats boot) {
+        if (link != source || boot != Kernel.stats || isFinishing() || isDestroyed()) return;
+        boolean named = panel.layerName != null;
+        boolean gpu = BootStats.gpuPanel(boot, named);
+        if (gpu != named) panel.replaceLayerName(panelLayerName(gpu));
     }
 
     private final Runnable reapplyImmersive = () -> {
@@ -372,7 +384,8 @@ public final class MainActivity extends Activity {
                     () -> panel != null && panel.orientationSettled(),
                     () -> { if (panel != null) panel.resyncOrientation(); });
         }
-        panel = new PanelView(this, panelLayerName(device));
+        namePanelLayer = Build.VERSION.SDK_INT >= 36 && device.ios() && DisplayLink.LOADED;
+        panel = new PanelView(this, namePanelLayer ? initialPanelLayer(device) : null);
         if (orientationLock != null) {
             panel.onOrientationResynced(orientationLock::onOrientationSettled);
             applyRequestedOrientation(orientationLock.initialRequestedOrientation());
@@ -1115,6 +1128,7 @@ public final class MainActivity extends Activity {
                 });
             }
             BootStats current = Kernel.stats;
+            if (namePanelLayer && current != null) runOnUiThread(() -> checkPanelLayer(startLink, current));
             panel.observe(startLink, current, previous != current);
             if (orientationLock != null) orientationLock.onBootObserved(current, previous != current);
             startLink.start(PanelLink.socketPath(app));

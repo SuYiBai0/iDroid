@@ -305,7 +305,17 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         keepMoving();
     };
 
-    final String layerName;
+    String layerName;
+
+    // SurfaceView takes its canvas name from the window only at surface creation.
+    // Recreate the surface on the UI thread, keeping the guest and its panel link.
+    void replaceLayerName(String name) {
+        layerName = name;
+        if (getVisibility() == VISIBLE && getHolder().getSurface().isValid()) {
+            setVisibility(INVISIBLE);
+            setVisibility(VISIBLE);
+        }
+    }
 
     PanelView(Context context, String layerName) {
         super(context);

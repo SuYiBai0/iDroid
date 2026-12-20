@@ -56,20 +56,46 @@ public class BootStatsTest {
             throw new AssertionError("panel spec for " + extra + ": expected " + expected + " got " + got);
     }
 
+    private static boolean compositor(String... extra) {
+        java.util.List<String> cmd = new java.util.ArrayList<>(java.util.Arrays.asList("ikernel", "--gpu", "@host"));
+        java.util.Collections.addAll(cmd, extra);
+        return BootStats.requestsGpu(cmd, "backboardd");
+    }
+
     private static void panelLayer() {
         BootStats boot = new BootStats(0, 0);
-        if (!BootStats.gpuPanel(null, false) || BootStats.gpuPanel(null, true)
-                || !BootStats.gpuPanel(boot, false) || BootStats.gpuPanel(boot, true))
-            throw new AssertionError("before launch, keep the canvas when it can be the display");
+        boolean named = BootStats.gpuPanel(null, true);
+        if (!named || BootStats.gpuPanel(boot, false)) throw new AssertionError("before launch");
         boot.launched = 1;
-        if (BootStats.gpuPanel(boot, false)) throw new AssertionError("safe boot");
-        boot.gpu = true;
-        boot.cpuCompositor = true;
-        if (BootStats.gpuPanel(boot, false)) throw new AssertionError("GPU for apps or services only");
-        boot.cpuCompositor = false;
-        if (!BootStats.gpuPanel(boot, true)) throw new AssertionError("running GPU panel");
+        if (BootStats.gpuPanel(boot, named)) throw new AssertionError("safe boot");
+        // Probe.APPS can win after the window was set up for a GPU compositor.
+        java.util.List<String> apps = java.util.Arrays.asList("ikernel", "--gpu", "@host", "--gpu-not", "backboardd");
+        boot.gpu = BootStats.requestsGpu(apps);
+        boot.gpuCompositor = BootStats.requestsGpu(apps, "backboardd");
+        named = BootStats.gpuPanel(boot, named);
+        if (!boot.gpu || named || BootStats.gpuPanel(boot, named))
+            throw new AssertionError("restore the canvas once on apps-only fallback");
+        boot.gpuCompositor = compositor();
+        if (!BootStats.gpuPanel(boot, false)) throw new AssertionError("running GPU panel");
         boot.failed = true;
-        if (BootStats.gpuPanel(boot, true)) throw new AssertionError("ignore the previous boot");
+        if (BootStats.gpuPanel(boot, false)) throw new AssertionError("ignore the previous boot");
+
+        if (compositor("--home-cores", "--gpu-not", "backboardd")
+                || compositor("--gpu-only", "cameracaptured")
+                || compositor("--gpu-only", "backboardd", "--gpu-not", "backboardd")
+                || compositor("--gpu-not", "backboardd", "--gpu-only", "backboardd")
+                || compositor("--gpu", "")
+                || !compositor("--gpu-only", "cameracaptured", "--gpu-only", "backboardd")
+                || !compositor("--gpu-not", "cameracaptured")
+                || !compositor("--only", "--gpu-only", "/sbin/launchd", "--gpu-not", "backboardd")
+                || !compositor("--mouse", "0", "1", "2", "3", "--gpu-not", "backboardd"))
+            throw new AssertionError("effective compositor options");
+        java.util.List<String> many = new java.util.ArrayList<>();
+        for (int i = 0; i < 16; ++i) java.util.Collections.addAll(many, "--gpu-not", "app" + i);
+        java.util.Collections.addAll(many, "--gpu-not", "backboardd");
+        if (!compositor(many.toArray(new String[0]))) throw new AssertionError("bounded exclusion list");
+        java.util.Collections.replaceAll(many, "--gpu-not", "--gpu-only");
+        if (compositor(many.toArray(new String[0]))) throw new AssertionError("bounded allow list");
     }
 
     public static void main(String[] args) {
