@@ -57,6 +57,18 @@ class GuestWork {
 
   // Only threads actually in the accepted guest session are eligible.
   void members(const std::vector<int32_t>& ids) {
+    // Refreshing the roster must not restart a round. At low frame rates
+    // the last apps could otherwise wait longer than kStaleNs every time.
+    if (std::equal(ids.begin(), ids.end(), apps_.begin(), apps_.end(),
+                   [](int32_t id, const Counter& c) { return id == c.id; })) return;
+    size_t resume = 0;
+    for (size_t i = 0; i < apps_.size(); ++i) {
+      auto it = std::find(ids.begin(), ids.end(), apps_[(cursor_ + i) % apps_.size()].id);
+      if (it != ids.end()) {
+        resume = static_cast<size_t>(it - ids.begin());
+        break;
+      }
+    }
     std::vector<Counter> next;
     next.reserve(ids.size());
     for (int32_t id : ids) {
@@ -64,7 +76,7 @@ class GuestWork {
       next.push_back(it == apps_.end() ? Counter{id} : *it);
     }
     apps_.swap(next);
-    cursor_ = 0;
+    cursor_ = resume;
     if (std::find(ids.begin(), ids.end(), active_) == ids.end()) select(0);
   }
 

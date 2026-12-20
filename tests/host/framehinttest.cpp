@@ -800,6 +800,45 @@ void test_guest_work() {
   check(capped.runtime_reads.size() <= 1, "a vanished active thread is not probed every frame");
 }
 
+void test_guest_work_scan() {
+  constexpr int64_t ms = 1000000;
+  Fake fake;
+  g = &fake;
+  fake.threads = {101};
+  auto seams = test_seams();
+  seams.guest_runtime = seam_runtime;
+  FrameHint hint(seam_say, seams, &fake);
+  fake.guests = {{500, "SpringBoard"}, {501, "backboardd"}};
+  hint.add_guest(500);
+  hint.add_guest(501, true);
+  for (int tid = 502; tid <= 531; ++tid) {
+    fake.guests[tid] = "App";
+    fake.runtime[tid] = 0;
+    hint.add_guest(tid);
+  }
+  // The roster refreshes every 48 reports (2.016 s), but a round takes 30
+  // (1.26 s). Restarting at the first app would always age out the last.
+  bool tracked = true;
+  for (int i = 0; i < 192; ++i) {
+    fake.now += 42 * ms;
+    fake.runtime[531] += 21 * ms;
+    hint.report(ms, 1000000000 / 60);
+    if (i >= 60) tracked &= fake.reports.back() == 21 * ms;
+  }
+  check(tracked, "periodic roster refreshes keep sampling the busy last app at low frame rates");
+
+  fake.runtime_reads.clear();
+  GuestWork scan;
+  scan.members({502, 503, 504, 505});
+  scan.sample(0, 10 * ms, seam_runtime);
+  scan.members({506, 502, 503, 504, 505});
+  scan.sample(10 * ms, 10 * ms, seam_runtime);
+  scan.members({506, 502, 503, 505});
+  scan.sample(20 * ms, 10 * ms, seam_runtime);
+  check(fake.runtime_reads == std::vector<int32_t>({502, 503, 505}),
+        "a changed roster continues at the next surviving app");
+}
+
 void test_guest_session() {
   Fake fake;
   g = &fake;
@@ -1709,6 +1748,7 @@ int main() {
   test_live_tid_retry_on_transient_exit();
   test_concurrent_rename_during_adpf_selection();
   test_guest_work();
+  test_guest_work_scan();
   test_guest_session();
   test_guest_with_placement_scans();
   test_guest_resume_and_refusal();
