@@ -54,3 +54,7 @@ bundle-retain-command-buffer-handlers-via-_Block_cop.patch
 Android-give-the-Vulkan-platform-a-pipeline-answers-.patch
 test-model-single-sample-2D-render-attachments-in-th.patch
 Fix-XR10-IOSurface-alpha-across-texture-lifetimes.patch
+racehorse-Select-changed-bytes-in-copied-GPU-words-w.patch
+racehorse-Share-the-final-copy-use-list-with-the-GPU.patch
+racehorse-Record-a-full-copied-span-without-a-range-.patch
+racehorse-Start-idle-GPU-lanes-before-a-long-render-.patch
