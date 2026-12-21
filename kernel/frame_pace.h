@@ -16,24 +16,30 @@ class HalfRatePace {
 
   bool tracking() const { return previous_ != 0; }
 
+  void depth_recovered() { recovered_ = held_; }
+
   bool observe(uint64_t asked, uint64_t period, bool eligible) {
     const uint64_t gap = previous_ && asked > previous_ ? asked - previous_ : 0;
     previous_ = asked;
     const uint64_t tolerance = period / 8;
+    // A delivery step already consumes one refresh of this gap. Leave
+    // room for both pictures before draining the phase offset as well.
+    const bool carry = held_ && gap && gap < (recovered_ ? 3 : 2) * period - tolerance;
+    recovered_ = false;
     if (!eligible || !period || (held_ && !odd_) ||
         gap < period - tolerance || gap > 3 * period + tolerance)
-      return reset(asked, gap, period);
+      return reset(asked, carry);
     const unsigned ticks = (gap + period / 2) / period;
     const uint64_t rounded = ticks * period;
     if ((gap > rounded ? gap - rounded : rounded - gap) > tolerance ||
         (odd_ && asked - odd_ >= kQuietNs))
-      return reset(asked, gap, period);
+      return reset(asked, carry);
 
     run_ = std::min(run_ + 1, kWarmup);
     if (ticks == 2) return held_;
     // Repeated shorts or repeated longs drift relative to half rate.
     // This also excludes ordinary 1/2 and 2/3 pulldown.
-    if (ticks == last_) return reset(asked, gap, period);
+    if (ticks == last_) return reset(asked, carry);
     held_ = ticks == 1 && last_ == 3 && mixed_ && run_ == kWarmup;
     mixed_ = last_ != 0;
     last_ = ticks;
@@ -42,11 +48,8 @@ class HalfRatePace {
   }
 
  private:
-  bool reset(uint64_t asked, uint64_t gap, uint64_t period) {
-    // On a full-rate burst, dropping a previous hold at another short
-    // gap would target the same refresh twice. Drain at the first gap
-    // with room for two pictures. A carry cannot start another run.
-    const bool carry = held_ && gap && gap < 2 * period - period / 8;
+  bool reset(uint64_t asked, bool carry) {
+    // A carry through a full-rate burst cannot start another run.
     *this = {};
     previous_ = asked;
     held_ = carry;
@@ -56,7 +59,7 @@ class HalfRatePace {
   static constexpr uint64_t kQuietNs = 2000000000ull;
   uint64_t previous_ = 0, odd_ = 0;
   unsigned run_ = 0, last_ = 0;
-  bool held_ = false, mixed_ = false;
+  bool held_ = false, mixed_ = false, recovered_ = false;
 };
 
 // The guest requests a refresh. Keep a steady number of extra refreshes when
@@ -95,9 +98,11 @@ class FramePace {
     } else if (given - given_ >= 4 * period) {
       // A gap is a cheap opportunity to step down, but only if several
       // preceding frames had room. Idling alone says nothing about load.
-      if (later_ && spare_ >= 4) --later_;
+      if (later_ && spare_ >= 4) recover_depth();
       clear_votes();
-      interrupt_half_rate();
+      // A long queue gap need not be a long request gap. Disqualify
+      // the run but still let observe() drain any carry safely.
+      aligned_ = 0;
       for (auto& f : pending_) f = {};
     }
     if (smooth_half_rate && period <= 1000000000ull / 120 && later_ < most(period)) {
@@ -124,16 +129,16 @@ class FramePace {
   // Only the host can safely pair the image with a swap.
   void shown(uint32_t swap, uint64_t glass, uint64_t age, uint64_t transit,
              bool has_slack = false, int64_t slack = 0, uint64_t panel_period = 0) {
+    // The host samples the panel when it returns the batch, even for an
+    // old swap or one without a timestamp. Battery saver can halve the
+    // rate while presentations still lie exactly on the guest grid.
+    if (half_.tracking() && (panel_period < period_ - period_ / 200 || panel_period > period_ + period_ / 200))
+      interrupt_half_rate();
     auto& slot = pending_[swap % kSlots];
     if (!slot.asked || slot.swap != swap) return;
     const Pending f = slot;
     slot = {};
     if (!glass || glass <= last_ || glass < f.given || glass - f.given > 16 * period_) return;
-    // Battery saver can halve the physical rate without changing the guest
-    // period. Those presentations still lie exactly on the guest grid.
-    // Require the live panel period too, allowing fractional refresh rates.
-    if (half_.tracking() && (panel_period < period_ - period_ / 200 || panel_period > period_ + period_ / 200))
-      interrupt_half_rate();
     if (half_.tracking()) {
       const uint64_t gap = glass - last_;
       const uint64_t phase = gap % period_;
@@ -183,10 +188,7 @@ class FramePace {
       interrupt_half_rate();
       clear_votes();
     } else if (later_ && spare_ >= 16) {
-      // Recover the ordinary step on the same schedule even in a full-rate
-      // burst. Leave the phase alone: dropping a carry here as well could
-      // move the next target backwards by a refresh.
-      --later_;
+      recover_depth();
       clear_votes();
     }
   }
@@ -196,6 +198,10 @@ class FramePace {
   uint64_t budget_ns() const { return budget_; }
 
  private:
+  void recover_depth() {
+    --later_;
+    half_.depth_recovered();
+  }
   void clear_votes() { votes_ = spare_ = 0; }
   struct Pending {
     uint32_t swap, kept;

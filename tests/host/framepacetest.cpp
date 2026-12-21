@@ -123,6 +123,10 @@ void half_rate_tests() {
     s.frame(2);
     s.pace.shown(s.swap, s.target, 0, 0);
     check(!s.pace.issued_depth(), "an unavailable live period clears the hold");
+    s.feedback = true;
+    const bool held = s.warm();
+    s.pace.shown(s.swap, 0, 0, 0, false, 0, k60);
+    check(held && !s.pace.issued_depth(), "a cap reported with an untimed or retired swap clears the hold");
   }
   for (const uint64_t panel : {uint64_t{0}, k60, k120 + 9000}) {
     // All presentations lie on both grids. Each short request reaches
@@ -186,33 +190,46 @@ void half_rate_tests() {
     s.now -= 3 * s.period;
     check(!s.frame(2), "backwards time invalidates a hold");
   }
-  {
-    // Report each picture three requests later. First force one ordinary
-    // step, then arm a hold. At full rate every reply leaves room to step
-    // back, but there is no two-tick gap to drain the smoothing offset.
-    constexpr unsigned kFull = 33, kLag = 3;
+  struct Recovery {
+    unsigned gap;
+    bool idle;
+  };
+  for (auto [gap, idle] : {Recovery{1, false}, {2, false}, {3, false}, {2, true}}) {
+    // First force one ordinary step, then arm a hold. Vary the request
+    // gap when 16 safe replies recover the step. Also test the earlier
+    // recovery after four safe replies and a four-tick queue gap.
+    constexpr unsigned kFull = 33;
+    const unsigned lag = idle ? 4 : 3, recover = kFull + (idle ? 3 : 15) + lag;
+    const uint64_t advance = idle ? 2 * k144 : k144 / 2;
     FramePace ordinary, smooth;
-    uint64_t glass[2][kLag]{}, asked = 1000000000;
+    uint64_t glass[2][4]{}, asked = 1000000000;
     bool recovered = true, armed = false;
     for (unsigned i = 1; i <= 80; ++i) {
-      const unsigned ticks = i <= 6 ? 2 : i < kFull ? (i % 2 ? 3 : 1) : 1;
+      unsigned ticks = i <= 6 ? 2 : i < kFull ? (i % 2 ? 3 : 1) : 1;
+      if (i == recover) ticks = gap;
+      if (i == recover + 1 && gap > 1) ticks = 2;
+      const auto previous = glass[1][(i - 1) % lag];
       asked += ticks * k144;
-      const uint64_t given = asked - k144 / 2;
+      const uint64_t given = idle && i >= recover ? asked : asked - advance;
       for (unsigned j : {0u, 1u}) {
         auto& pace = j ? smooth : ordinary;
-        auto& due = glass[j][i % kLag];
-        if (i > kLag) pace.shown(i - kLag, due, 0, 0, false, 0, k144);
+        auto& due = glass[j][i % lag];
+        if (i > lag) pace.shown(i - lag, due, 0, 0, false, 0, k144);
         due = pace.not_before(i, asked, given, k144 / 10, k144, j != 0) + k144 / 4;
         if (i <= 3) due += k144;
-        pace.returned(i, given + (i < kFull ? k144 / 2 : k144 / 10));
+        pace.returned(i, given + (i < kFull ? advance : k144 / 10));
       }
       if (i == kFull - 1) armed = smooth.later() == 1 && smooth.issued_depth() == 2;
-      if (i >= kFull)
-        recovered &= ordinary.later() == unsigned(i < kFull + 15 + kLag) && smooth.later() == ordinary.later() &&
-                     glass[1][i % kLag] == glass[0][i % kLag] + k144;
+      if (i == recover && gap > 1)
+        check(glass[1][i % lag] == previous + k144, "recovery leaves a distinct refresh for the next picture");
+      if (i >= kFull) {
+        const bool carry = i < recover || gap == 1 || (i == recover && gap == 2);
+        recovered &= ordinary.later() == unsigned(i < recover) && smooth.later() == ordinary.later() &&
+                     glass[1][i % lag] == glass[0][i % lag] + (carry ? k144 : 0);
+      }
     }
     check(armed, "a half-rate hold can coexist with an ordinary delivery step");
-    check(recovered, "both pacers recover after 16 safe frames even with a full-rate carry");
+    check(recovered, "ordinary depth recovers on schedule and the carry drains at the first available gap");
   }
   {
     Stream heavy(k144);

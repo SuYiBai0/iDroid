@@ -2472,6 +2472,7 @@ void frame_info_tell(uint32_t swap, uint64_t glass_ns, uint64_t lead_ns, uint64_
     // QuartzCore drops a time yet to come.
     if (when > now) when = now;
   } else {
+    if (g_frame_pace && g_smooth_half_rate) f.pace.shown(swap, 0, 0, 0, false, 0, panel_period_ns);
     // The last beat of the clock the reports so far have kept: of the screen's, as far as it
     // was told, and of one from mach time 0 where none was.
     const uint64_t interval = commpage::kFrequency / hz;

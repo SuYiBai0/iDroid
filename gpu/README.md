@@ -577,9 +577,10 @@ Steady half rate alone never starts a hold. A missing request, a stall or
 a refresh change resets tracking. After two seconds without a phase change,
 the extra refresh drains at the next gap with room. A burst at full rate
 can keep the offset until then. Ordinary delivery depth still recovers
-independently after 16 safe frames. The buffer can add one refresh of
-visual latency (6.94 ms at 144 Hz). Turn it off
-when comparing render time or input response. A fixed glass lead,
+independently after 16 safe frames. If that recovery already uses one
+refresh of a two-refresh gap, the offset drains at a later gap. The
+buffer can add one refresh of visual latency (6.94 ms at 144 Hz).
+Turn it off when comparing render time or input response. A fixed glass lead,
 `--adaptive-phase` or `--no-frame-pace` disables this option.
 
 Each side says what it does, so an ikernel, a host and an app of different builds still show
