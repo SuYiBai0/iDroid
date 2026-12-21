@@ -123,14 +123,17 @@ class FramePace {
   // - host sendmsg. Only transit excludes the wait for the chosen refresh.
   // Only the host can safely pair the image with a swap.
   void shown(uint32_t swap, uint64_t glass, uint64_t age, uint64_t transit,
-             bool has_slack = false, int64_t slack = 0) {
+             bool has_slack = false, int64_t slack = 0, uint64_t panel_period = 0) {
     auto& slot = pending_[swap % kSlots];
     if (!slot.asked || slot.swap != swap) return;
     const Pending f = slot;
     slot = {};
     if (!glass || glass <= last_ || glass < f.given || glass - f.given > 16 * period_) return;
-    // A high guest rate can survive a host refresh change (battery saver).
-    // Qualify on actual presentation intervals, never on requests alone.
+    // Battery saver can halve the physical rate without changing the guest
+    // period. Those presentations still lie exactly on the guest grid.
+    // Require the live panel period too, allowing fractional refresh rates.
+    if (half_.tracking() && (panel_period < period_ - period_ / 200 || panel_period > period_ + period_ / 200))
+      interrupt_half_rate();
     if (half_.tracking()) {
       const uint64_t gap = glass - last_;
       const uint64_t phase = gap % period_;

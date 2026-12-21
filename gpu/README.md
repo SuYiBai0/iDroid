@@ -570,12 +570,15 @@ the guest. For a standalone launch, pass `--smooth-half-rate` to ikernel.
 
 On a 120 Hz or faster GPU display, repeated alternating short and long requests
 around half the refresh rate can delay the earlier phase by one refresh. This
-requires recent presentation feedback aligned to the refresh grid. Steady
-half rate alone never starts a hold. A missing request, a stall or a refresh
-change resets tracking. After two seconds without a phase change, the extra
-refresh drains at the next gap with room. A burst at full rate keeps the
-offset until then so consecutive pictures retain distinct targets. The delay
-can add one refresh of visual latency (6.94 ms at 144 Hz). Turn it off
+requires recent presentation feedback aligned to the refresh grid and a
+live panel period matching the guest rate. A host without that measurement
+keeps ordinary pacing, as does a 120 Hz guest on a panel capped at 60 Hz.
+Steady half rate alone never starts a hold. A missing request, a stall or
+a refresh change resets tracking. After two seconds without a phase change,
+the extra refresh drains at the next gap with room. A burst at full rate
+can keep the offset until then. Ordinary delivery depth still recovers
+independently after 16 safe frames. The buffer can add one refresh of
+visual latency (6.94 ms at 144 Hz). Turn it off
 when comparing render time or input response. A fixed glass lead,
 `--adaptive-phase` or `--no-frame-pace` disables this option.
 

@@ -61,7 +61,7 @@ struct HalfStream {
     const uint64_t asked = now + period / 2 + phase;
     target = pace.not_before(++swap, asked, now, period / 10, period, enabled) + period / 4;
     const auto depth = pace.issued_depth();
-    if (feedback) pace.shown(swap, target + drift, period / 3, period / 10);
+    if (feedback) pace.shown(swap, target + drift, period / 3, period / 10, false, 0, period);
     return depth;
   }
   unsigned warm() {
@@ -108,6 +108,36 @@ void half_rate_tests() {
     s.warm();
     s.period = k60;
     check(!s.frame(2), "a refresh change discards the extra refresh");
+  }
+  {
+    HalfStream s;
+    s.period = k120;
+    s.warm();
+    s.feedback = false;
+    s.frame(2);
+    s.pace.shown(s.swap, s.target, 0, 0, false, 0, k60);
+    check(!s.pace.issued_depth(), "a physical switch to 60 Hz clears the hold with a fixed 120 Hz guest");
+    s.feedback = true;
+    check(!s.frame(3) && !s.frame(1) && s.warm(), "a matching display must qualify again after a rate change");
+    s.feedback = false;
+    s.frame(2);
+    s.pace.shown(s.swap, s.target, 0, 0);
+    check(!s.pace.issued_depth(), "an unavailable live period clears the hold");
+  }
+  for (const uint64_t panel : {uint64_t{0}, k60, k120 + 9000}) {
+    // All presentations lie on both grids. Each short request reaches
+    // the glass one guest tick late at 60 Hz. A normal step is allowed.
+    HalfStream s;
+    s.period = k120;
+    s.feedback = false;
+    bool held = false;
+    for (int i = 0; i < 64; ++i) {
+      held |= s.frame(i % 2 ? 1 : 3) > s.pace.later();
+      const uint64_t glass = s.now + k120 / 2 + (i % 2 ? k120 : 0);
+      s.pace.shown(s.swap, glass, 0, 0, false, 0, panel);
+    }
+    check(held == (panel == k120 + 9000),
+          "only a matching live period qualifies, including a slightly fractional 120 Hz");
   }
   {
     HalfStream s;
@@ -171,7 +201,7 @@ void half_rate_tests() {
       for (unsigned j : {0u, 1u}) {
         auto& pace = j ? smooth : ordinary;
         auto& due = glass[j][i % kLag];
-        if (i > kLag) pace.shown(i - kLag, due, 0, 0);
+        if (i > kLag) pace.shown(i - kLag, due, 0, 0, false, 0, k144);
         due = pace.not_before(i, asked, given, k144 / 10, k144, j != 0) + k144 / 4;
         if (i <= 3) due += k144;
         pace.returned(i, given + (i < kFull ? k144 / 2 : k144 / 10));
@@ -215,7 +245,7 @@ void half_rate_tests() {
     unsigned held = 0;
     for (unsigned i = 1; i < 4096; ++i) {
       const unsigned at = i % 4;
-      if (i > 4) queue.shown(i - 4, issued[at], issued[at] - sent[at], k144 / 8);
+      if (i > 4) queue.shown(i - 4, issued[at], issued[at] - sent[at], k144 / 8, false, 0, k144);
       const unsigned phase = i % 128;
       const unsigned ticks = phase < 64 ? (i % 2 ? 1 : 3) : phase < 96 ? 1 : phase == 96 ? 5 : 2;
       time += ticks * k144;
@@ -237,18 +267,21 @@ int main() {
   {
     using namespace idroid::gpulink;
     Shown out[kShownMax]{};
-    for (unsigned flags : {0u, kTimeline, kTransit, kTimeline | kTransit}) {
+    for (unsigned flags = 0; flags <= (kTimeline | kTransit | kPanelPeriod); ++flags) {
       const unsigned stride = shown_stride(flags);
       const unsigned count = (kScalars - 1) / stride;
       Reply rp{};
       rp.out[0] = count;
       rp.scalars_out = 1 + count * stride;
       for (unsigned i = 1; i < rp.scalars_out; ++i) rp.out[i] = i;
+      const uint64_t panel = (flags & kPanelPeriod) ? k144 : 0;
+      for (unsigned i = 0; i < count; ++i) rp.out[1 + stride * i] |= panel << 32;
       const auto& last = out[count - 1];
       const unsigned start = 1 + (count - 1) * stride;
       check(read_shown(rp, out, kShownMax) == int(count) && last.swap == start &&
+                last.panel_period_ns == panel &&
                 last.glass_ns == start + 1 && last.lead_ns == start + 2 &&
-                last.budget == (flags ? start + 3 : 0) &&
+                last.budget == (stride >= 4 ? start + 3 : 0) &&
                 last.delivery == ((flags & kTransit) ? start + 4 : 0),
             "decode a full batch of presentation feedback");
       --rp.scalars_out;

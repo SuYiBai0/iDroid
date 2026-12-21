@@ -2436,7 +2436,7 @@ uint64_t frame_info_asked_glass(uint64_t requested, uint64_t period_ns, uint64_t
 // compositor took `lead_ns` before (0: not known); a `glass_ns` of 0 is a swap whose time
 // nothing tells.
 void frame_info_tell(uint32_t swap, uint64_t glass_ns, uint64_t lead_ns, uint64_t budget = 0,
-                     uint64_t delivery = 0) {
+                     uint64_t delivery = 0, uint32_t panel_period_ns = 0) {
   FrameInfo& f = g_frame_info;
   std::lock_guard<std::mutex> hold(f.lock);
   if (!f.on || !f.queue || !f.notify_port || !f.mask) return;
@@ -2460,7 +2460,7 @@ void frame_info_tell(uint32_t swap, uint64_t glass_ns, uint64_t lead_ns, uint64_
       const uint64_t interval = budget >> 32;
       const int32_t slack = static_cast<int32_t>(budget);
       const bool valid = interval && interval + period / 20 >= period && interval <= period + period / 20;
-      f.pace.shown(swap, glass_ns, delivery >> 32, static_cast<uint32_t>(delivery), valid, slack);
+      f.pace.shown(swap, glass_ns, delivery >> 32, static_cast<uint32_t>(delivery), valid, slack, panel_period_ns);
       if (g_adaptive_phase && g_glass_lead_us < 0)
         f.phase.observe(glass_ns, period, f.lead_ns, slack, valid);
       if (log_on(Log::kFrames))
@@ -2499,7 +2499,10 @@ void frame_info_tell(uint32_t swap, uint64_t glass_ns, uint64_t lead_ns, uint64_
 void* carry_frame_info(void*) {
   int link = -1;
   unsigned feedback = g_frame_pace ? gpulink::kTransit : 0;
-  if (g_frame_pace && g_adaptive_phase && g_glass_lead_us < 0) feedback |= gpulink::kTimeline;
+  if (g_frame_pace && g_glass_lead_us < 0) {
+    if (g_adaptive_phase) feedback |= gpulink::kTimeline;
+    else if (g_smooth_half_rate) feedback |= gpulink::kPanelPeriod;
+  }
   for (;;) {
     gpu::Shown shown[gpulink::kShownMax];
     const int n = gpu::shown(&link, shown, gpulink::kShownMax, 1000, feedback);
@@ -2519,7 +2522,7 @@ void* carry_frame_info(void*) {
     }
     for (int i = 0; i < n; ++i) {
       const auto& s = shown[i];
-      frame_info_tell(s.swap, s.glass_ns, s.lead_ns, s.budget, s.delivery);
+      frame_info_tell(s.swap, s.glass_ns, s.lead_ns, s.budget, s.delivery, s.panel_period_ns);
     }
   }
   return nullptr;
