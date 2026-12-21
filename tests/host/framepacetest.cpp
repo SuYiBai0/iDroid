@@ -157,6 +157,34 @@ void half_rate_tests() {
     check(!s.frame(2), "backwards time invalidates a hold");
   }
   {
+    // Report each picture three requests later. First force one ordinary
+    // step, then arm a hold. At full rate every reply leaves room to step
+    // back, but there is no two-tick gap to drain the smoothing offset.
+    constexpr unsigned kFull = 33, kLag = 3;
+    FramePace ordinary, smooth;
+    uint64_t glass[2][kLag]{}, asked = 1000000000;
+    bool recovered = true, armed = false;
+    for (unsigned i = 1; i <= 80; ++i) {
+      const unsigned ticks = i <= 6 ? 2 : i < kFull ? (i % 2 ? 3 : 1) : 1;
+      asked += ticks * k144;
+      const uint64_t given = asked - k144 / 2;
+      for (unsigned j : {0u, 1u}) {
+        auto& pace = j ? smooth : ordinary;
+        auto& due = glass[j][i % kLag];
+        if (i > kLag) pace.shown(i - kLag, due, 0, 0);
+        due = pace.not_before(i, asked, given, k144 / 10, k144, j != 0) + k144 / 4;
+        if (i <= 3) due += k144;
+        pace.returned(i, given + (i < kFull ? k144 / 2 : k144 / 10));
+      }
+      if (i == kFull - 1) armed = smooth.later() == 1 && smooth.issued_depth() == 2;
+      if (i >= kFull)
+        recovered &= ordinary.later() == unsigned(i < kFull + 15 + kLag) && smooth.later() == ordinary.later() &&
+                     glass[1][i % kLag] == glass[0][i % kLag] + k144;
+    }
+    check(armed, "a half-rate hold can coexist with an ordinary delivery step");
+    check(recovered, "both pacers recover after 16 safe frames even with a full-rate carry");
+  }
+  {
     Stream heavy(k144);
     for (int i = 0; i < 24; ++i) heavy.frame(k144 / 2, k144 / 8, 1);
     const unsigned cap = FramePace::most(k144);

@@ -179,9 +179,11 @@ class FramePace {
       ++later_;
       interrupt_half_rate();
       clear_votes();
-    } else if (later_ && spare_ >= 16 && !half_.holding() && !f.held) {
+    } else if (later_ && spare_ >= 16) {
+      // Recover the ordinary step on the same schedule even in a full-rate
+      // burst. Leave the phase alone: dropping a carry here as well could
+      // move the next target backwards by a refresh.
       --later_;
-      interrupt_half_rate();
       clear_votes();
     }
   }
