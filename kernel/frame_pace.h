@@ -6,6 +6,59 @@
 
 namespace idroid {
 
+// A half-rate compositor sometimes crosses between two neighbouring
+// refreshes. Its requests then alternate between three and one ticks,
+// with any number of twos in between. Follow the later of the two phases
+// by delaying only early requests. Never predict a future buffer.
+class HalfRatePace {
+ public:
+  bool holding() const { return held_; }
+
+  bool tracking() const { return previous_ != 0; }
+
+  bool observe(uint64_t asked, uint64_t period, bool eligible) {
+    const uint64_t gap = previous_ && asked > previous_ ? asked - previous_ : 0;
+    previous_ = asked;
+    const uint64_t tolerance = period / 8;
+    if (!eligible || !period || (held_ && !odd_) ||
+        gap < period - tolerance || gap > 3 * period + tolerance)
+      return reset(asked, gap, period);
+    const unsigned ticks = (gap + period / 2) / period;
+    const uint64_t rounded = ticks * period;
+    if ((gap > rounded ? gap - rounded : rounded - gap) > tolerance ||
+        (odd_ && asked - odd_ >= kQuietNs))
+      return reset(asked, gap, period);
+
+    run_ = std::min(run_ + 1, kWarmup);
+    if (ticks == 2) return held_;
+    // Repeated shorts or repeated longs drift relative to half rate.
+    // This also excludes ordinary 1/2 and 2/3 pulldown.
+    if (ticks == last_) return reset(asked, gap, period);
+    held_ = ticks == 1 && last_ == 3 && mixed_ && run_ == kWarmup;
+    mixed_ = last_ != 0;
+    last_ = ticks;
+    odd_ = asked;
+    return held_;
+  }
+
+ private:
+  bool reset(uint64_t asked, uint64_t gap, uint64_t period) {
+    // On a full-rate burst, dropping a previous hold at another short
+    // gap would target the same refresh twice. Drain at the first gap
+    // with room for two pictures. A carry cannot start another run.
+    const bool carry = held_ && gap && gap < 2 * period - period / 8;
+    *this = {};
+    previous_ = asked;
+    held_ = carry;
+    return held_;
+  }
+  static constexpr unsigned kWarmup = 8;
+  static constexpr uint64_t kQuietNs = 2000000000ull;
+  uint64_t previous_ = 0, odd_ = 0;
+  unsigned run_ = 0, last_ = 0;
+  bool held_ = false, mixed_ = false;
+};
+
 // The guest requests a refresh. Keep a steady number of extra refreshes when
 // delivery repeatedly misses it. A reduction costs a picture, so demand more
 // evidence to reduce than to raise. All calls are under the frame-info lock.
@@ -21,10 +74,21 @@ class FramePace {
     return whole < 2 ? 0 : static_cast<uint32_t>(std::min<uint64_t>(whole - 1, kDeepest));
   }
 
+  // A swap outside the timed path breaks the request sequence. Keep the
+  // regular delivery budget and any outstanding presentation records.
+  void interrupt_half_rate() {
+    half_ = {};
+    aligned_ = 0;
+  }
+
   // Retain the target as it was at issue. Feedback can arrive several swaps
   // later, after a phase change, or after a different queue depth was chosen.
-  uint64_t not_before(uint32_t swap, uint64_t asked, uint64_t given, uint64_t lead, uint64_t period) {
-    if (!period || !asked || !lead) return 0;
+  uint64_t not_before(uint32_t swap, uint64_t asked, uint64_t given, uint64_t lead, uint64_t period,
+                      bool smooth_half_rate = false) {
+    if (!period || !asked || !lead) {
+      interrupt_half_rate();
+      return 0;
+    }
     if (period != period_ || given < given_ || given - given_ >= 120 * period) {
       *this = {};
       period_ = period;
@@ -33,11 +97,18 @@ class FramePace {
       // preceding frames had room. Idling alone says nothing about load.
       if (later_ && spare_ >= 4) --later_;
       clear_votes();
+      interrupt_half_rate();
       for (auto& f : pending_) f = {};
     }
+    if (smooth_half_rate && period <= 1000000000ull / 120 && later_ < most(period)) {
+      const bool recent = last_ && given >= last_ && given - last_ < 6 * period;
+      half_.observe(asked, period, recent && aligned_ >= 4 && given > given_);
+    } else {
+      interrupt_half_rate();
+    }
     given_ = given;
-    pending_[swap % kSlots] = {swap, later_, asked, given, lead, 0};
-    const uint64_t target = asked + later_ * period;
+    pending_[swap % kSlots] = {swap, later_, asked, given, lead, 0, half_.holding()};
+    const uint64_t target = asked + issued_depth() * period;
     return target > period / 4 ? target - period / 4 : 0;
   }
 
@@ -58,6 +129,15 @@ class FramePace {
     const Pending f = slot;
     slot = {};
     if (!glass || glass <= last_ || glass < f.given || glass - f.given > 16 * period_) return;
+    // A high guest rate can survive a host refresh change (battery saver).
+    // Qualify on actual presentation intervals, never on requests alone.
+    if (half_.tracking()) {
+      const uint64_t gap = glass - last_;
+      const uint64_t phase = gap % period_;
+      const bool aligned = last_ && gap >= period_ - period_ / 12 && gap < 4 * period_ &&
+                           std::min(phase, period_ - phase) <= period_ / 12;
+      aligned_ = aligned ? std::min(aligned_ + 1, 4u) : 0;
+    }
     last_ = glass;
     const bool sent = age && age <= glass - f.given;
     const bool sample = sent && transit && transit < age && transit <= 2 * period_;
@@ -78,7 +158,8 @@ class FramePace {
     if (f.kept != later_) return;  // in flight before the last step
 
     const int64_t period = period_;
-    const int64_t target = f.asked + later_ * period_;
+    const int64_t extra = f.held ? period : 0;
+    const int64_t target = f.asked + later_ * period_ + extra;
     const bool late = int64_t(glass) > target + period / 2;
     const bool estimate = sent && count_ >= 4;
     const bool reply = f.reply >= f.given && f.reply <= glass;
@@ -88,20 +169,25 @@ class FramePace {
     // only with recent delivery samples. Do not count an uncertain reply.
     const bool miss = late || (estimate && room < 0) || (has_slack && slack < 0);
     const int64_t reserve = period / 12;
-    const bool spare = (estimate || reply) && room >= period + reserve &&
-                       (!has_slack || slack >= period + reserve);
+    // Intentional time in the queue is never evidence that the normal
+    // depth can be reduced, even if the feedback arrives after release.
+    const bool spare = (estimate || reply) && room >= extra + period + reserve &&
+                       (!has_slack || slack >= extra + period + reserve);
     votes_ = ((votes_ << 1) | unsigned(miss)) & 0x3fu;
     spare_ = !miss && spare ? std::min(spare_ + 1, 16u) : 0;
     if (later_ < most(period_) && __builtin_popcount(votes_) >= 3) {
       ++later_;
+      interrupt_half_rate();
       clear_votes();
-    } else if (later_ && spare_ >= 16) {
+    } else if (later_ && spare_ >= 16 && !half_.holding() && !f.held) {
       --later_;
+      interrupt_half_rate();
       clear_votes();
     }
   }
 
   uint32_t later() const { return later_; }
+  uint32_t issued_depth() const { return later_ + unsigned(half_.holding()); }
   uint64_t budget_ns() const { return budget_; }
 
  private:
@@ -109,7 +195,10 @@ class FramePace {
   struct Pending {
     uint32_t swap, kept;
     uint64_t asked, given, lead, reply;
+    bool held;
   };
+  HalfRatePace half_;
+  unsigned aligned_ = 0;
   static constexpr unsigned kSlots = 32, kWindow = 32;
   Pending pending_[kSlots]{};
   uint64_t samples_[kWindow]{};

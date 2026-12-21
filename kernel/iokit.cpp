@@ -71,6 +71,7 @@ uint32_t g_panel_ppi = 0;
 int g_touch_rotate = 0;
 int g_glass_lead_us = -1;
 bool g_frame_pace = true;
+bool g_smooth_half_rate = false;
 bool g_adaptive_phase = false;
 bool g_dynamic_island = false;
 
@@ -2898,8 +2899,12 @@ void* show_swaps(void*) {
     if (asked_ns) {
       std::lock_guard<std::mutex> hold(g_frame_info.lock);
       auto& pace = g_frame_info.pace;
-      not_before_ns = pace.not_before(swap.id, asked_ns, swap.queued_ns, lead_ns, period_ns);
-      kept = pace.later();
+      const bool smooth = g_smooth_half_rate && !g_adaptive_phase && g_glass_lead_us < 0;
+      not_before_ns = pace.not_before(swap.id, asked_ns, swap.queued_ns, lead_ns, period_ns, smooth);
+      kept = pace.issued_depth();
+    } else if (g_smooth_half_rate) {
+      std::lock_guard<std::mutex> hold(g_frame_info.lock);
+      g_frame_info.pace.interrupt_half_rate();
     }
     if (composed) {
       for (const SwapEvent& e : swap.waits)
