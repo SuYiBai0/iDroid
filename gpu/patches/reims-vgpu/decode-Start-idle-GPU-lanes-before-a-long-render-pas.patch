@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: SuYiBai0 <105103243+SuYiBai0@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 21:49:34 +0800
-Subject: [PATCH] :racehorse: Start idle GPU lanes before a long render pass
+Subject: [PATCH] decode: Start idle GPU lanes before a long render pass
 
 A fast translation lane can reach the first encoder boundary
 just before the 250 us cutoff. Allow a first cut at 175 us when

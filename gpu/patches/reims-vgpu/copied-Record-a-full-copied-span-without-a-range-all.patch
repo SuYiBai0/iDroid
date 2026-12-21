@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: SuYiBai0 <105103243+SuYiBai0@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 21:49:32 +0800
-Subject: [PATCH] :racehorse: Record a full copied span without a range
- allocation
+Subject: [PATCH] copied: Record a full copied span without a range allocation
 
 A single clamped span touching the first and last chunks reaches
 every chunk. Use All on that side and leave the other side alone.
